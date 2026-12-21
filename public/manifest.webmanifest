@@ -1,0 +1,18 @@
+{
+  "name": "Clan Salud — Cuidado Domiciliario",
+  "short_name": "Clan Salud",
+  "description": "Plataforma integral para cuidado domiciliario de adultos mayores (demo con 5 perfiles).",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#0d9488",
+  "lang": "es-AR",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
