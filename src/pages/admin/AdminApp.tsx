@@ -363,7 +363,7 @@ export function AdminApp() {
         setSearch('');
       }}
       title={navItems.find((n) => n.id === tab)?.label || 'Panel Administrativo'}
-      subtitle="Clan Salud · Gestión operativa y sanitaria (PostgreSQL integrado en Netlify)"
+      subtitle="Clan Salud · Gestión operativa y sanitaria (Netlify Blobs integrado)"
       headerActions={
         <button
           type="button"

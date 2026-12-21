@@ -131,7 +131,7 @@ export function LoginPage() {
             </h2>
             <p className="mt-3 text-sm leading-relaxed text-slate-600 sm:text-base">
               Demo interactiva con datos simulados persistidos en{' '}
-              <strong className="font-semibold text-slate-800">Netlify Database (PostgreSQL)</strong>.
+              <strong className="font-semibold text-slate-800">Netlify Blobs (almacenamiento integrado)</strong>.
               Explorá los 5 perfiles con permisos reales y flujos sincronizados en tiempo real.
             </p>
 
@@ -157,7 +157,7 @@ export function LoginPage() {
               </span>
               <span className="inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-1.5 ring-1 ring-slate-200">
                 <Database className="h-3.5 w-3.5 text-teal-600" />
-                PostgreSQL integrado
+                Netlify Blobs integrado
               </span>
               <span className="inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-1.5 ring-1 ring-slate-200">
                 <Lock className="h-3.5 w-3.5 text-teal-600" />

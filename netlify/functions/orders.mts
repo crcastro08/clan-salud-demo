@@ -1,73 +1,71 @@
 import type { Config } from '@netlify/functions';
-import { query } from './_lib/db';
-import { requireAuth, assertPatientAccess } from './_lib/auth';
-import { logAudit } from './_lib/audit';
+import { readDb, mutateDb, nextId } from './_lib/store';
+import { requireAuthInDb, assertPatientAccessInDb } from './_lib/auth';
+import { appendAudit } from './_lib/audit';
 import { json, errorJson, parseBody, handleError, toInt } from './_lib/http';
 
 export default async (req: Request) => {
   try {
-    const user = await requireAuth(req);
     const url = new URL(req.url);
 
     if (req.method === 'GET') {
+      const db = await readDb();
+      const user = requireAuthInDb(req, db);
       const pidParam = url.searchParams.get('patient_id');
       if (!pidParam) return errorJson('Indicá patient_id', 400);
       const pid = toInt(pidParam, 'Paciente');
-      await assertPatientAccess(user, pid);
+      assertPatientAccessInDb(db, user, pid);
 
-      const { rows } = await query(
-        `SELECT o.*, u.full_name AS doctor_name, u.license_number AS doctor_license
-         FROM medical_orders o
-         LEFT JOIN users u ON u.id = o.doctor_id
-         WHERE o.patient_id = $1
-         ORDER BY o.created_at DESC`,
-        [pid]
-      );
-      return json({ orders: rows });
+      const userMap = new Map(db.users.map((u) => [u.id, u]));
+      const orders = db.medical_orders
+        .filter((o) => o.patient_id === pid)
+        .sort((a, b) => b.created_at.localeCompare(a.created_at))
+        .map((o) => {
+          const u = userMap.get(o.doctor_id);
+          return { ...o, doctor_name: u?.full_name || '', doctor_license: u?.license_number ?? null };
+        });
+      return json({ orders });
     }
 
     if (req.method === 'POST') {
-      if (user.role !== 'doctor' && user.role !== 'admin') {
-        return errorJson('Solo el médico o administrador puede emitir indicaciones médicas.', 403);
-      }
       const b = await parseBody(req);
       const patientId = toInt(b.patient_id, 'Paciente');
-      await assertPatientAccess(user, patientId);
+      if (!b.title || !b.instructions) return errorJson('Título e instrucciones son obligatorios.', 400);
 
-      if (!b.title || !b.instructions) {
-        return errorJson('Título e instrucciones son obligatorios.', 400);
-      }
-
-      const { rows: [order] } = await query(
-        `INSERT INTO medical_orders (patient_id, doctor_id, category, title, dosage, schedule, instructions, status)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,'active')
-         RETURNING *`,
-        [
-          patientId,
-          user.id,
-          b.category || 'medication',
-          b.title,
-          b.dosage || null,
-          b.schedule || null,
-          b.instructions,
-        ]
-      );
-      await logAudit(user, 'CREATE_ORDER', 'medical_orders', order.id, `Indicación: ${order.title} (pac #${patientId})`);
+      const order = await mutateDb((db) => {
+        const user = requireAuthInDb(req, db, ['doctor', 'admin']);
+        assertPatientAccessInDb(db, user, patientId);
+        const row = {
+          id: nextId(db, 'medical_orders'),
+          patient_id: patientId,
+          doctor_id: user.id,
+          category: (b.category || 'medication') as 'medication' | 'care' | 'diet' | 'therapy',
+          title: b.title,
+          dosage: b.dosage || null,
+          schedule: b.schedule || null,
+          instructions: b.instructions,
+          status: 'active' as const,
+          created_at: new Date().toISOString(),
+        };
+        db.medical_orders.unshift(row);
+        appendAudit(db, user, 'CREATE_ORDER', 'medical_orders', row.id, `Indicación: ${row.title} (pac #${patientId})`);
+        return row;
+      });
       return json({ order }, 201);
     }
 
     if (req.method === 'PATCH') {
-      if (user.role !== 'doctor' && user.role !== 'admin') {
-        return errorJson('Solo el médico o administrador puede modificar indicaciones.', 403);
-      }
       const b = await parseBody(req);
       const orderId = toInt(b.id, 'Indicación');
-      const { rows: [order] } = await query(
-        `UPDATE medical_orders SET status = $1 WHERE id = $2 RETURNING *`,
-        [b.status || 'active', orderId]
-      );
+      const order = await mutateDb((db) => {
+        const user = requireAuthInDb(req, db, ['doctor', 'admin']);
+        const row = db.medical_orders.find((o) => o.id === orderId);
+        if (!row) return null;
+        row.status = b.status || 'active';
+        appendAudit(db, user, 'UPDATE_ORDER', 'medical_orders', orderId, `Estado: ${row.status}`);
+        return row;
+      });
       if (!order) return errorJson('Indicación no encontrada', 404);
-      await logAudit(user, 'UPDATE_ORDER', 'medical_orders', orderId, `Estado: ${order.status}`);
       return json({ order });
     }
 

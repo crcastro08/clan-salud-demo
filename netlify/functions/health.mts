@@ -1,28 +1,19 @@
 import type { Config } from '@netlify/functions';
-import { query, hasDatabaseConnection } from './_lib/db';
+import { readDb } from './_lib/store';
 import { json, handleError } from './_lib/http';
 
 export default async () => {
   try {
-    const connected = hasDatabaseConnection();
-    const { rows: [stats] } = await query<{
-      patients: string;
-      caregivers: string;
-      users: string;
-    }>(`
-      SELECT
-        (SELECT COUNT(*) FROM patients)::text AS patients,
-        (SELECT COUNT(*) FROM users WHERE role = 'caregiver')::text AS caregivers,
-        (SELECT COUNT(*) FROM users)::text AS users
-    `);
+    const db = await readDb();
     return json({
       ok: true,
       service: 'Clan Salud API',
-      database_connected: connected,
+      storage: 'netlify-blobs',
+      database_connected: true,
       counts: {
-        patients: Number(stats?.patients || 0),
-        caregivers: Number(stats?.caregivers || 0),
-        users: Number(stats?.users || 0),
+        patients: db.patients.length,
+        caregivers: db.users.filter((u) => u.role === 'caregiver').length,
+        users: db.users.length,
       },
       timestamp: new Date().toISOString(),
     });

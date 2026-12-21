@@ -1,59 +1,67 @@
 import type { Config } from '@netlify/functions';
-import { query } from './_lib/db';
-import { requireAuth } from './_lib/auth';
+import { readDb } from './_lib/store';
+import { requireAuthInDb } from './_lib/auth';
 import { json, handleError } from './_lib/http';
 
 export default async (req: Request) => {
   try {
-    const user = await requireAuth(req);
+    const db = await readDb();
+    const user = requireAuthInDb(req, db);
 
     if (user.role === 'admin') {
-      const { rows: [stats] } = await query(`
-        SELECT
-          (SELECT COUNT(*)::int FROM patients WHERE status = 'active') AS patients,
-          (SELECT COUNT(*)::int FROM users WHERE role = 'caregiver' AND active = TRUE) AS caregivers,
-          (SELECT COUNT(*)::int FROM users WHERE role = 'doctor' AND active = TRUE) AS doctors,
-          (SELECT COUNT(*)::int FROM users WHERE role = 'kinesiologist' AND active = TRUE) AS kinesiologists,
-          (SELECT COUNT(*)::int FROM notifications WHERE is_read = FALSE AND severity IN ('warning','critical')) AS open_alerts,
-          (SELECT COUNT(*)::int FROM shifts WHERE status IN ('scheduled','in_progress')) AS active_shifts
-      `);
+      const stats = {
+        patients: db.patients.filter((p) => p.status === 'active').length,
+        caregivers: db.users.filter((u) => u.role === 'caregiver' && u.active).length,
+        doctors: db.users.filter((u) => u.role === 'doctor' && u.active).length,
+        kinesiologists: db.users.filter((u) => u.role === 'kinesiologist' && u.active).length,
+        open_alerts: db.notifications.filter(
+          (n) => !n.is_read && (n.severity === 'warning' || n.severity === 'critical')
+        ).length,
+        active_shifts: db.shifts.filter((s) => s.status === 'scheduled' || s.status === 'in_progress').length,
+      };
 
-      const { rows: alerts } = await query(`
-        SELECT n.*, p.full_name AS patient_name
-        FROM notifications n
-        LEFT JOIN patients p ON p.id = n.patient_id
-        ORDER BY n.created_at DESC
-        LIMIT 8
-      `);
+      const patientMap = new Map(db.patients.map((p) => [p.id, p.full_name]));
+      const alerts = [...db.notifications]
+        .sort((a, b) => b.created_at.localeCompare(a.created_at))
+        .slice(0, 8)
+        .map((n) => ({ ...n, patient_name: n.patient_id ? patientMap.get(n.patient_id) ?? null : null }));
 
-      const { rows: billingRows } = await query(`
-        SELECT
-          billing_period AS period,
-          COALESCE(SUM(CASE WHEN status = 'paid' THEN amount ELSE 0 END), 0)::float AS paid,
-          COALESCE(SUM(CASE WHEN status = 'pending' THEN amount ELSE 0 END), 0)::float AS pending,
-          COALESCE(SUM(CASE WHEN status = 'overdue' THEN amount ELSE 0 END), 0)::float AS overdue
-        FROM invoices
-        GROUP BY billing_period
-        ORDER BY MIN(issue_date) ASC
-      `);
+      const periodMap = new Map<string, { period: string; paid: number; pending: number; overdue: number; minDate: string }>();
+      for (const inv of db.invoices) {
+        const entry = periodMap.get(inv.billing_period) || {
+          period: inv.billing_period,
+          paid: 0,
+          pending: 0,
+          overdue: 0,
+          minDate: inv.issue_date,
+        };
+        if (inv.issue_date < entry.minDate) entry.minDate = inv.issue_date;
+        if (inv.status === 'paid') entry.paid += Number(inv.amount);
+        else if (inv.status === 'pending') entry.pending += Number(inv.amount);
+        else if (inv.status === 'overdue') entry.overdue += Number(inv.amount);
+        periodMap.set(inv.billing_period, entry);
+      }
+      const billing_chart = [...periodMap.values()]
+        .sort((a, b) => a.minDate.localeCompare(b.minDate))
+        .map(({ period, paid, pending, overdue }) => ({ period, paid, pending, overdue }));
 
-      return json({
-        role: user.role,
-        stats,
-        recent_alerts: alerts,
-        billing_chart: billingRows,
-      });
+      return json({ role: user.role, stats, recent_alerts: alerts, billing_chart });
     }
 
-    const { rows: [counts] } = await query(
-      `
-      SELECT
-        (SELECT COUNT(DISTINCT patient_id)::int FROM patient_assignments WHERE user_id = $1) AS patients,
-        (SELECT COUNT(*)::int FROM shifts WHERE professional_id = $1 AND status IN ('scheduled','in_progress')) AS active_shifts,
-        (SELECT COUNT(*)::int FROM notifications WHERE is_read = FALSE AND (recipient_user_id = $1 OR (recipient_user_id IS NULL AND recipient_role = $2))) AS unread_notifications
-      `,
-      [user.id, user.role]
+    const assignedIds = new Set(
+      db.patient_assignments.filter((a) => a.user_id === user.id).map((a) => a.patient_id)
     );
+    const counts = {
+      patients: assignedIds.size,
+      active_shifts: db.shifts.filter(
+        (s) => s.professional_id === user.id && (s.status === 'scheduled' || s.status === 'in_progress')
+      ).length,
+      unread_notifications: db.notifications.filter(
+        (n) =>
+          !n.is_read &&
+          (n.recipient_user_id === user.id || (n.recipient_user_id === null && n.recipient_role === user.role))
+      ).length,
+    };
 
     return json({ role: user.role, stats: counts });
   } catch (err) {

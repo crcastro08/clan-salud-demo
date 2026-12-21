@@ -1,76 +1,73 @@
 import type { Config } from '@netlify/functions';
-import { query } from './_lib/db';
-import { requireAuth, assertPatientAccess } from './_lib/auth';
-import { logAudit } from './_lib/audit';
-import { json, errorJson, parseBody, handleError, toInt } from './_lib/http';
+import { readDb, mutateDb, nextId } from './_lib/store';
+import { requireAuthInDb, assertPatientAccessInDb } from './_lib/auth';
+import { appendAudit } from './_lib/audit';
+import { json, errorJson, parseBody, handleError, toInt, HttpError } from './_lib/http';
 
 export default async (req: Request) => {
   try {
-    const user = await requireAuth(req);
     const url = new URL(req.url);
 
     if (req.method === 'GET') {
+      const db = await readDb();
+      const user = requireAuthInDb(req, db);
       const pidParam = url.searchParams.get('patient_id');
       const noteType = url.searchParams.get('note_type');
       if (!pidParam) return errorJson('Indicá patient_id', 400);
       const pid = toInt(pidParam, 'Paciente');
-      await assertPatientAccess(user, pid);
+      assertPatientAccessInDb(db, user, pid);
 
-      const params: any[] = [pid];
-      let where = 'WHERE n.patient_id = $1';
-      if (noteType) {
-        params.push(noteType);
-        where += ` AND n.note_type = $${params.length}`;
-      }
-
-      const { rows } = await query(
-        `SELECT n.*, u.full_name AS author_name, u.role AS author_role
-         FROM clinical_notes n
-         LEFT JOIN users u ON u.id = n.author_id
-         ${where}
-         ORDER BY n.created_at DESC
-         LIMIT 40`,
-        params
-      );
-      return json({ notes: rows });
+      const userMap = new Map(db.users.map((u) => [u.id, u]));
+      const notes = db.clinical_notes
+        .filter((n) => n.patient_id === pid && (!noteType || n.note_type === noteType))
+        .sort((a, b) => b.created_at.localeCompare(a.created_at))
+        .slice(0, 40)
+        .map((n) => {
+          const u = userMap.get(n.author_id);
+          return { ...n, author_name: u?.full_name || '', author_role: u?.role };
+        });
+      return json({ notes });
     }
 
     if (req.method === 'POST') {
-      if (user.role === 'family') {
-        return errorJson('Los familiares no pueden crear evoluciones clínicas.', 403);
-      }
       const b = await parseBody(req);
       const patientId = toInt(b.patient_id, 'Paciente');
-      await assertPatientAccess(user, patientId);
-
-      const allowedTypes: Record<string, string[]> = {
-        caregiver: ['caregiver_daily'],
-        doctor: ['medical', 'caregiver_daily'],
-        kinesiologist: ['kinesiology'],
-        admin: ['caregiver_daily', 'medical', 'kinesiology'],
-      };
-      const noteType = b.note_type || 'caregiver_daily';
-      if (!allowedTypes[user.role]?.includes(noteType)) {
-        return errorJson('No tenés permisos para registrar ese tipo de evolución.', 403);
-      }
       if (!b.summary || !String(b.summary).trim()) {
         return errorJson('El resumen de la evolución es obligatorio.', 400);
       }
 
-      const { rows: [note] } = await query(
-        `INSERT INTO clinical_notes (patient_id, author_id, note_type, title, summary, details)
-         VALUES ($1,$2,$3,$4,$5,$6::jsonb)
-         RETURNING *`,
-        [
-          patientId,
-          user.id,
-          noteType,
-          b.title || 'Evolución clínica',
-          String(b.summary).trim(),
-          JSON.stringify(b.details || {}),
-        ]
-      );
-      await logAudit(user, 'CREATE_NOTE', 'clinical_notes', note.id, `${noteType} en paciente #${patientId}`);
+      const note = await mutateDb((db) => {
+        const user = requireAuthInDb(req, db);
+        if (user.role === 'family') {
+          throw new HttpError('Los familiares no pueden crear evoluciones clínicas.', 403);
+        }
+        assertPatientAccessInDb(db, user, patientId);
+
+        const allowedTypes: Record<string, string[]> = {
+          caregiver: ['caregiver_daily'],
+          doctor: ['medical', 'caregiver_daily'],
+          kinesiologist: ['kinesiology'],
+          admin: ['caregiver_daily', 'medical', 'kinesiology'],
+        };
+        const noteType = (b.note_type || 'caregiver_daily') as 'caregiver_daily' | 'medical' | 'kinesiology';
+        if (!allowedTypes[user.role]?.includes(noteType)) {
+          throw new HttpError('No tenés permisos para registrar ese tipo de evolución.', 403);
+        }
+
+        const row = {
+          id: nextId(db, 'clinical_notes'),
+          patient_id: patientId,
+          author_id: user.id,
+          note_type: noteType,
+          title: b.title || 'Evolución clínica',
+          summary: String(b.summary).trim(),
+          details: b.details || {},
+          created_at: new Date().toISOString(),
+        };
+        db.clinical_notes.unshift(row);
+        appendAudit(db, user, 'CREATE_NOTE', 'clinical_notes', row.id, `${noteType} en paciente #${patientId}`);
+        return row;
+      });
       return json({ note }, 201);
     }
 

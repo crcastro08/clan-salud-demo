@@ -1,71 +1,65 @@
 import type { Config } from '@netlify/functions';
-import { query } from './_lib/db';
-import { requireAuth } from './_lib/auth';
-import { logAudit } from './_lib/audit';
+import { readDb, mutateDb, nextId } from './_lib/store';
+import { requireAuthInDb } from './_lib/auth';
+import { appendAudit } from './_lib/audit';
 import { json, errorJson, parseBody, handleError, toInt } from './_lib/http';
 
 export default async (req: Request) => {
   try {
-    const user = await requireAuth(req);
-
     if (req.method === 'GET') {
-      if (user.role === 'admin') {
-        const { rows } = await query(`
-          SELECT n.*, p.full_name AS patient_name
-          FROM notifications n
-          LEFT JOIN patients p ON p.id = n.patient_id
-          ORDER BY n.created_at DESC
-          LIMIT 50
-        `);
-        return json({ notifications: rows });
-      }
-      const { rows } = await query(
-        `SELECT n.*, p.full_name AS patient_name
-         FROM notifications n
-         LEFT JOIN patients p ON p.id = n.patient_id
-         WHERE n.recipient_user_id = $1
-            OR (n.recipient_user_id IS NULL AND n.recipient_role = $2)
-         ORDER BY n.created_at DESC
-         LIMIT 30`,
-        [user.id, user.role]
-      );
-      return json({ notifications: rows });
+      const db = await readDb();
+      const user = requireAuthInDb(req, db);
+      const patientMap = new Map(db.patients.map((p) => [p.id, p.full_name]));
+      const list =
+        user.role === 'admin'
+          ? db.notifications
+          : db.notifications.filter(
+              (n) =>
+                n.recipient_user_id === user.id ||
+                (n.recipient_user_id === null && n.recipient_role === user.role)
+            );
+      const notifications = [...list]
+        .sort((a, b) => b.created_at.localeCompare(a.created_at))
+        .slice(0, user.role === 'admin' ? 50 : 30)
+        .map((n) => ({ ...n, patient_name: n.patient_id ? patientMap.get(n.patient_id) ?? null : null }));
+      return json({ notifications });
     }
 
     if (req.method === 'POST') {
-      if (user.role !== 'admin') {
-        return errorJson('Solo el administrador puede enviar comunicados.', 403);
-      }
       const b = await parseBody(req);
-      if (!b.title || !b.message) {
-        return errorJson('Título y mensaje son obligatorios.', 400);
-      }
-      const { rows: [notification] } = await query(
-        `INSERT INTO notifications (recipient_user_id, recipient_role, patient_id, severity, title, message, created_by)
-         VALUES ($1,$2,$3,$4,$5,$6,$7)
-         RETURNING *`,
-        [
-          b.recipient_user_id ? toInt(b.recipient_user_id) : null,
-          b.recipient_role || null,
-          b.patient_id ? toInt(b.patient_id) : null,
-          b.severity || 'info',
-          b.title,
-          b.message,
-          user.id,
-        ]
-      );
-      await logAudit(user, 'SEND_NOTIFICATION', 'notifications', notification.id, `Enviada a ${b.recipient_role || 'usuario'}`);
+      if (!b.title || !b.message) return errorJson('Título y mensaje son obligatorios.', 400);
+      const notification = await mutateDb((db) => {
+        const user = requireAuthInDb(req, db, ['admin']);
+        const row = {
+          id: nextId(db, 'notifications'),
+          recipient_user_id: b.recipient_user_id ? toInt(b.recipient_user_id) : null,
+          recipient_role: b.recipient_role || null,
+          patient_id: b.patient_id ? toInt(b.patient_id) : null,
+          severity: (b.severity || 'info') as 'info' | 'warning' | 'critical',
+          title: b.title,
+          message: b.message,
+          is_read: false,
+          created_by: user.id,
+          created_at: new Date().toISOString(),
+        };
+        db.notifications.unshift(row);
+        appendAudit(db, user, 'SEND_NOTIFICATION', 'notifications', row.id, `Enviada a ${b.recipient_role || 'usuario'}`);
+        return row;
+      });
       return json({ notification }, 201);
     }
 
     if (req.method === 'PATCH') {
       const b = await parseBody(req);
       const id = toInt(b.id, 'Notificación');
-      const { rows: [notification] } = await query(
-        `UPDATE notifications SET is_read = $1 WHERE id = $2 RETURNING *`,
-        [b.is_read !== false, id]
-      );
-      return json({ notification: notification || null });
+      const notification = await mutateDb((db) => {
+        requireAuthInDb(req, db);
+        const row = db.notifications.find((n) => n.id === id);
+        if (!row) return null;
+        row.is_read = b.is_read !== false;
+        return row;
+      });
+      return json({ notification });
     }
 
     return errorJson('Método no permitido', 405);
