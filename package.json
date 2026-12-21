@@ -8,8 +8,8 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "db:apply": "netlify database migrations apply",
-    "db:status": "netlify database status"
+    "db:init": "netlify db init",
+    "db:status": "netlify db status"
   },
   "dependencies": {
     "@netlify/database": "^2.0.6",

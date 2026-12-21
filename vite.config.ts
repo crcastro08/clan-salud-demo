@@ -4,7 +4,13 @@ import tailwindcss from '@tailwindcss/vite';
 import netlify from '@netlify/vite-plugin';
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), netlify()],
+  plugins: [
+    react(),
+    tailwindcss(),
+    netlify({
+      edgeFunctions: { enabled: false },
+    }),
+  ],
   server: {
     port: 5173,
   },

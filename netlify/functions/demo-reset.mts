@@ -1,7 +1,6 @@
 import type { Config } from '@netlify/functions';
-import fs from 'node:fs/promises';
-import path from 'node:path';
 import { query } from './_lib/db';
+import { SEED_SQL } from './_lib/bootstrap';
 import { requireAuth } from './_lib/auth';
 import { json, errorJson, handleError } from './_lib/http';
 
@@ -10,8 +9,8 @@ export default async (req: Request) => {
     if (req.method !== 'POST') return errorJson('Método no permitido', 405);
     await requireAuth(req, ['admin']);
 
-    await query(`
-      TRUNCATE TABLE
+    await query(
+      `TRUNCATE TABLE
         audit_logs,
         notifications,
         invoices,
@@ -25,12 +24,12 @@ export default async (req: Request) => {
         patient_assignments,
         patients,
         users
-      RESTART IDENTITY CASCADE
-    `);
+      RESTART IDENTITY CASCADE`,
+      [],
+      { skipBootstrap: true }
+    );
 
-    const seedPath = path.resolve(process.cwd(), 'netlify/database/migrations/002_seed.sql');
-    const seedSql = await fs.readFile(seedPath, 'utf8');
-    await query(seedSql);
+    await query(SEED_SQL, [], { skipBootstrap: true });
 
     return json({ ok: true, message: 'Datos demo restablecidos (40 pacientes y 90 cuidadores).' });
   } catch (err) {

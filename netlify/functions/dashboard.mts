@@ -33,20 +33,9 @@ export default async (req: Request) => {
           COALESCE(SUM(CASE WHEN status = 'pending' THEN amount ELSE 0 END), 0)::float AS pending,
           COALESCE(SUM(CASE WHEN status = 'overdue' THEN amount ELSE 0 END), 0)::float AS overdue
         FROM invoices
-        GROUP BY billing_period, MIN(issue_date)
+        GROUP BY billing_period
         ORDER BY MIN(issue_date) ASC
-      `).catch(async () =>
-        query(`
-          SELECT
-            billing_period AS period,
-            COALESCE(SUM(CASE WHEN status = 'paid' THEN amount ELSE 0 END), 0)::float AS paid,
-            COALESCE(SUM(CASE WHEN status = 'pending' THEN amount ELSE 0 END), 0)::float AS pending,
-            COALESCE(SUM(CASE WHEN status = 'overdue' THEN amount ELSE 0 END), 0)::float AS overdue
-          FROM invoices
-          GROUP BY billing_period
-          ORDER BY MIN(issue_date) ASC
-        `)
-      );
+      `);
 
       return json({
         role: user.role,
